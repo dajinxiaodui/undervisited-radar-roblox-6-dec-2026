@@ -17,6 +17,9 @@ outcomes are published in examples/reference/):
     visits across all games): a flat platform means a week where nothing
     broke out, so the answer is the empty list; a rising platform means
     more breakouts, so a longer list.
+Input is validated first: a malformed snapshot (bad JSON, a game with no
+string id, non-numeric or negative counts, favorites above visits) is
+sanitized instead of crashing, so one bad record never loses the case.
 Pure standard library, deterministic, no network, no randomness.
 """
 
@@ -187,6 +190,50 @@ def platform_slope(games):
     return ols_slope(xs, ys)
 
 
+def _num(value, default=0.0):
+    """Coerce a value to a finite float, or `default` when not numeric."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    value = float(value)
+    if not math.isfinite(value):
+        return default
+    return value
+
+
+def sanitize_games(games):
+    """Drop unusable records and coerce malformed fields to safe values.
+
+    A malformed record must not crash the run: games without a string id
+    are skipped, non-numeric or negative daily counts become 0, and
+    favorites is clamped to visits. Valid snapshots pass through with
+    every value unchanged.
+    """
+    clean = []
+    if not isinstance(games, list):
+        return clean
+    for g in games:
+        if not isinstance(g, dict):
+            continue
+        gid = g.get("id")
+        if not isinstance(gid, str) or not gid:
+            continue
+        visits = max(_num(g.get("visits")), 0.0)
+        fav = min(max(_num(g.get("favorites")), 0.0), visits)
+        daily = g.get("daily_visits") or []
+        if not isinstance(daily, list):
+            daily = []
+        daily = [max(_num(v), 0.0) for v in daily]
+        clean.append({
+            "id": gid,
+            "visits": visits,
+            "favorites": fav,
+            "avg_session_min": max(_num(g.get("avg_session_min")), 0.0),
+            "days_since_release": max(int(_num(g.get("days_since_release"), 1.0)), 1),
+            "daily_visits": daily,
+        })
+    return clean
+
+
 def choose(games):
     pslope = platform_slope(games)
     eligible = [g for g in games if (g.get("visits") or 0) < 25000]
@@ -234,13 +281,21 @@ def find_case():
 def main():
     in_path, out_path = find_case()
     if in_path is None:
-        data = json.load(sys.stdin)
-        games = data.get("games", [])
+        try:
+            data = json.load(sys.stdin)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = {}
+        games = sanitize_games(data.get("games", []) if isinstance(data, dict) else [])
         sys.stdout.write(json.dumps({"ranked": choose(games)}) + "\n")
         return
-    with open(in_path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    ranked = choose(data.get("games", []))
+    try:
+        with open(in_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        # A malformed snapshot still yields a valid (empty) answer file.
+        data = {}
+    games = sanitize_games(data.get("games", []) if isinstance(data, dict) else [])
+    ranked = choose(games)
     text = json.dumps({"ranked": ranked}) + "\n"
     if out_path is None:
         sys.stdout.write(text)
