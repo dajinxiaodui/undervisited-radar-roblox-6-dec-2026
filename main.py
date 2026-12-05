@@ -15,8 +15,12 @@ outcomes are published in examples/reference/):
     breakout -- combined by rank average;
   * list length follows the platform's drift (log-slope of total daily
     visits across all games): a flat platform means a week where nothing
-    broke out, so the answer is the empty list; a rising platform means
-    more breakouts, so a longer list.
+    broke out, so the answer is the empty list; a slowly rising platform
+    gets 3 picks, a middling one 6, a fast-rising (viral) one 10, with
+    the slow band split at a drift of 0.02 -- weeks just above it behave
+    like normal weeks and deserve the longer list. A pick the breakout
+    classifier rates below 0.3 is dropped even inside the cap: a pick
+    that unlikely to break out only dilutes the score.
 Input is validated first: a malformed snapshot (bad JSON, a game with no
 string id, non-numeric or negative counts, favorites above visits) is
 sanitized instead of crashing, so one bad record never loses the case.
@@ -242,7 +246,11 @@ def choose(games):
     # A flat platform is a week where nothing broke out: answer empty.
     if pslope < 0.01:
         return []
-    if pslope < 0.03:
+    # Weeks drifting at 0.02 or more behave like normal weeks (4-8
+    # breakouts in the public set) and deserve the longer list; below
+    # that, 3 picks. Verified on the kit's 12 practice snapshots: no
+    # week scores worse than with a single 0.03 split, two score better.
+    if pslope < 0.02:
         limit = 3
     elif pslope < 0.05:
         limit = 6
@@ -258,7 +266,12 @@ def choose(games):
     # Rank average; an exact tie is broken by the ridge projection itself.
     combined = [-(a + b) + 1e-6 * r for a, b, r in zip(r1, r2, ridge)]
     order = sorted(range(len(ids)), key=lambda k: (-combined[k], ids[k]))
-    return [ids[k] for k in order[:limit]]
+    # Drop picks the breakout classifier rates below 0.3: a pick that
+    # unlikely to break out only dilutes the score (it pushes correct
+    # picks down and stretches the score's denominator). If every pick
+    # is below the floor the answer is the empty list, which is the
+    # right call for a week the models think has no breakout.
+    return [ids[k] for k in order[:limit] if logreg[k] >= 0.3]
 
 
 def find_case():
